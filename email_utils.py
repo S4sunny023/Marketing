@@ -32,7 +32,7 @@ def check_email_config():
     
     return True, (sender_email, sender_password, recipient_email)
 
-def send_email(subject: str, body: str, content_type: str = "plain") -> bool:
+def send_email(subject: str, body: str, content_type: str = "plain", is_html: bool = False) -> bool:
     
     config_ok, result = check_email_config()
     if not config_ok:
@@ -41,19 +41,36 @@ def send_email(subject: str, body: str, content_type: str = "plain") -> bool:
     
     sender_email, sender_password, recipient_email = result
     
+    # Safely encode subject to handle special characters
+    try:
+        subject = subject.encode('utf-8', errors='replace').decode('utf-8')
+    except:
+        pass
+    
     # Create message
-    message = MIMEMultipart("alternative")
-    message["From"] = str(sender_email)
-    message["To"] = str(recipient_email)
-    message["Subject"] = str(subject)
+    if is_html:
+        message = MIMEMultipart("alternative")
+        message["From"] = str(sender_email)
+        message["To"] = str(recipient_email)
+        message["Subject"] = str(subject)
+        
+        # Attach both plain text and HTML versions
+        part1 = MIMEText(body, "plain", _charset='utf-8')
+        part2 = MIMEText(body, "html", _charset='utf-8')
+        message.attach(part1)
+        message.attach(part2)
+    else:
+        message = MIMEMultipart("alternative")
+        message["From"] = str(sender_email)
+        message["To"] = str(recipient_email)
+        message["Subject"] = str(subject)
+        message.attach(MIMEText(body, content_type, _charset='utf-8'))
     
    
     if len(str(sender_password)) != 16:
         print("\npassword incorrect:")
     
   
-    message.attach(MIMEText(body, content_type))
-    
     try:
         
         with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:

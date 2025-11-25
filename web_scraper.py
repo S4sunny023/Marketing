@@ -1,1137 +1,1324 @@
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.chrome.service import Service as ChromeService
-from webdriver_manager.chrome import ChromeDriverManager
-from typing import List, Dict, Any
 
 import time
 import os
-import pandas as pd
-from datetime import datetime
+import sys
+import io
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.common.action_chains import ActionChains
+from selenium.common.exceptions import TimeoutException, WebDriverException
+import logging
 from dotenv import load_dotenv
-from tabulate import tabulate
-from email_utils import send_email  
+import chrome_config
+from error_logger import ErrorLogger
+from report_generator import create_asin_report_html
+from email_utils import send_email
 
-def check_asins(driver, asin_list: List[str]):
+# Set UTF-8 encoding for output
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
+
+# Configure logging with UTF-8 encoding
+logging.basicConfig(
+    level=logging.ERROR,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('error.log', encoding='utf-8'),
+        logging.StreamHandler()
+    ]
+)
+
+error_logger = ErrorLogger()
+
+
+def login(driver, email, password):
+    """Handle login process with enhanced error handling"""
+    print("\nStarting login process...")
     
     try:
-        
-        WebDriverWait(driver, 10).until(
-            EC.presence_of_element_located((By.CSS_SELECTOR, '.MuiDataGrid-cell'))
-        )
-        
-        print(f"\nChecking rankings for ASINs: {', '.join(asin_list)}")
-        print("="*50)
-        print("Found", len(asin_list), "keywords to check\n")
-        
-       
-        keyword_data = {}
-        found_keywords = set()
-        page = 1
-        headers = []
-        
-        
-        position_selectors = {
-            'SP Ad Rank 1': 'div[data-field="SponsoredAd Position1"]',
-            'SP Ad Rank 2': 'div[data-field="SponsoredAd Position2"]',
-            'Organic Rank 1': 'div[data-field="OrganicRank Position1"]',
-            'Organic Rank 2': 'div[data-field="OrganicRank Position2"]',
-            'Organic Rank 3': 'div[data-field="OrganicRank Position3"]'
-        }
-        
-        
-        asin_appearances = {asin: {'keywords': [], 'ranks': [], 'total_appearances': 0} for asin in asin_list}
-        
-        while True:
-           
-            if not headers:
-                header_elements = driver.find_elements(By.CSS_SELECTOR, '.MuiDataGrid-columnHeaderTitle.css-rw8nxc')
-                headers = [header.text.strip() for header in header_elements]
-            
-           
-            typography_elements = driver.find_elements(By.CSS_SELECTOR, '.MuiTypography-root.MuiTypography-subtitle2.css-en72ms')
-            
-            for element in typography_elements:
-                try:
-                    
-                    keyword = element.text.strip()
-                    parent_row = element.find_element(By.XPATH, "ancestor::div[contains(@class, 'MuiDataGrid-row')]")
-                    row_index = parent_row.get_attribute("data-rowindex")
-                    
-                    
-                    asin = "No ASIN found"
-                    
-                    
-                    try:
-                        
-                        sponsored_position_selectors = [
-                            'div[data-field="SponsoredAd Position1"]',
-                            'div[data-field="SponsoredAd Position2"]',
-                            'div[data-field="SponsoredAd Position3"]',
-                            'div[data-field="SponsoredAd Position4"]'
-                        ]
-                        
-                        for selector in sponsored_position_selectors:
-                            try:
-                                cell = parent_row.find_element(By.CSS_SELECTOR, selector)
-                                h6_elements = cell.find_elements(By.CSS_SELECTOR, 'h6')
-                                for h6 in h6_elements:
-                                    text = h6.text.strip()
-                                    
-                                    if len(text) == 10 and text.isalnum():
-                                        asin = text
-                                        break
-                                if asin != "No ASIN found":
-                                    break
-                            except:
-                                continue
-                    except Exception as e:
-                        print(f"Error finding ASIN: {str(e)}")
-                    
-                   
-                    sp_ranks = []
-                    organic_ranks = []
-                    rank_values = {'sp_ad': {}, 'organic': {}}
-                    
-                    
-                    for rank_name, selector in position_selectors.items():
-                        try:
-                            cell = parent_row.find_element(By.CSS_SELECTOR, selector)
-                            h6_elements = cell.find_elements(By.CSS_SELECTOR, 'h6')
-                            for h6 in h6_elements:
-                               
-                                text = h6.text.strip()
-                                if len(text) == 10 and text.isalnum(): 
-                                    position_num = rank_name.split()[-1]
-                                    rank_type = 'SP Ad' if 'SP Ad' in rank_name else 'Organic'
-                                    
-                                    
-                                    if rank_type == 'SP Ad':
-                                        sp_ranks.append(position_num)
-                                        rank_values['sp_ad'][position_num] = text  
-                                    else:
-                                        organic_ranks.append(position_num)
-                                        rank_values['organic'][position_num] = text  
-                        except Exception as e:
-                            continue
-                    
-                    
-                    if not sp_ranks:
-                        sp_ranks = ["N/A"]
-                        rank_values['sp_ad']['N/A'] = "N/A"
-                    
-                    if not organic_ranks:
-                        organic_ranks = ["N/A"]
-                        rank_values['organic']['N/A'] = "N/A"
-                            
-                    
-                    if keyword not in keyword_data:
-                        keyword_data[keyword] = {
-                            'asins': {asin: {
-                                'sp_ad_positions': [], 
-                                'organic_positions': [],
-                                'status': '✗ Not Ranking'
-                            } for asin in asin_list},
-                            'rank_values': rank_values 
-                        }
-                    
-                    
-                    if asin in asin_list:
-                        sp_ad_positions = []
-                        organic_positions = []
-                        
-                        
-                        for pos_value in rank_values['sp_ad'].values():
-                            if pos_value != "N/A":
-                                sp_ad_positions.append(f"SP Ad #{pos_value}")
-                        
-                        
-                        for pos_value in rank_values['organic'].values():
-                            if pos_value != "N/A":
-                                organic_positions.append(f"Organic #{pos_value}")
-                        
-                        status = '✓ Ranking' if sp_ad_positions or organic_positions else '✗ Not Ranking'
-                        
-                        keyword_data[keyword]['asins'][asin] = {
-                            'sp_ad_positions': sp_ad_positions,
-                            'organic_positions': organic_positions,
-                            'status': status
-                        }
-                except Exception as e:
-                    print(f"Error processing element: {str(e)}")
-                    continue
-            
-           
+        # Wait for login form with connection retry
+        print("Waiting for login form...")
+        max_retries = 3
+        for attempt in range(max_retries):
             try:
-                next_button = driver.find_element(By.CSS_SELECTOR, 'button[aria-label="Go to next page"]')
-                if 'Mui-disabled' in next_button.get_attribute('class'):
-                    print("\nReached last page")
-                    break
-                    
-                print("\nMoving to next page...")
-                next_button.click()
-                time.sleep(3) 
-                page += 1
-                
-            except Exception as e:
-                print("\nNo more pages or error navigating:", str(e))
+                WebDriverWait(driver, 30).until(
+                    lambda d: d.execute_script('return document.readyState') == 'complete'
+                )
                 break
-                
-        print("\nASIN verification completed")
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    print(f"Retry {attempt + 1}: {str(e)[:80]}")
+                    time.sleep(3)
+                else:
+                    raise Exception(f"Failed to load login page after {max_retries} attempts: {str(e)[:100]}")
+        time.sleep(3)
         
+        # Find and fill email with retry
+        print("Looking for email input...")
+        email_selectors = [
+            'input[type="email"]',
+            'input[name="email"]',
+            '.MuiInputBase-input[type="email"]',
+            'input#email',
+            'input',
+        ]
         
-        print("\nComprehensive SP Ad Ranking Report:")
-        print("="*100)
-        
-        
-        header = "+-----------------+------------+------------+------------------+------------------+------------------+------------------+"
-        row_format = "| {:<15} | {:<10} | {:<10} | {:<16} | {:<16} | {:<16} | {:<16} |"
-        
-       
-        print(header)
-        print(row_format.format("Keywords", "SP AD RANK 1", "SP AD RANK 2", "Organic Ranking 1", "Organic Ranking 2", "Organic Ranking 3", "MISSING ASIN"))
-        print("+==================+============+================================+================================+======================+")
-        
-       
-        sorted_keywords = sorted(keyword_data.keys())
-        
-        
-        for keyword in sorted_keywords:
-            for asin in asin_list:
-                asin_data = keyword_data[keyword]['asins'][asin]
-                
-                
-                sp_rank1 = keyword_data[keyword].get('rank_values', {}).get('sp_ad', {}).get('1', "---")
-                sp_rank2 = keyword_data[keyword].get('rank_values', {}).get('sp_ad', {}).get('2', "---")
-                org_rank1 = keyword_data[keyword].get('rank_values', {}).get('organic', {}).get('1', "---")
-                org_rank2 = keyword_data[keyword].get('rank_values', {}).get('organic', {}).get('2', "---")
-                org_rank3 = keyword_data[keyword].get('rank_values', {}).get('organic', {}).get('3', "---")
-                
-                
-                status = "Not Ranking"
-                all_positions = [sp_rank1, sp_rank2, org_rank1, org_rank2, org_rank3]
-                if asin in all_positions:
-                    status = "Ranking"
-                
-                
-                org_rank1 = rank_values['organic'].get("1", "---")
-                org_rank2 = rank_values['organic'].get("2", "---")
-                org_rank3 = rank_values['organic'].get("3", "---")
-                
-                
-                sp_rank1 = rank_values['sp_ad'].get("1", "---")
-                sp_rank2 = rank_values['sp_ad'].get("2", "---")
-                
-                
-                print(row_format.format(
-                    keyword,
-                    sp_rank1,
-                    sp_rank2,
-                    org_rank1,
-                    org_rank2,
-                    org_rank3,
-                    "N/A" if status == "Ranking" else asin
-                ))
-                print(header)
-        
-        
-        report_data = []
-        headers = ["Keyword", "SP Ad Rank 1", "SP Ad Rank 2", "Organic Rank 1", 
-                  "Organic Rank 2", "Organic Rank 3", "Missing ASINs"]
-        
-        for keyword, data in keyword_data.items():
-            row = {
-                "Keyword": keyword,
-                "SP Ad Rank 1": [],
-                "SP Ad Rank 2": [],
-                "Organic Rank 1": [],
-                "Organic Rank 2": [],
-                "Organic Rank 3": [],
-                "Missing ASINs": []
-            }
-            
-           
-            found_asins = set()
-            
-            
-            current_rankings = data.get('rank_values', {})
-            
-            
-            if 'sp_ad' in current_rankings:
-                for pos, asin in current_rankings['sp_ad'].items():
-                    if pos == "1":
-                        row["SP Ad Rank 1"].append(asin)
-                        if asin in asin_list:
-                            found_asins.add(asin)
-                    elif pos == "2":
-                        row["SP Ad Rank 2"].append(asin)
-                        if asin in asin_list:
-                            found_asins.add(asin)
-            
-            
-            if 'organic' in current_rankings:
-                for pos, asin in current_rankings['organic'].items():
-                    if pos == "1":
-                        row["Organic Rank 1"].append(asin)
-                        if asin in asin_list:
-                            found_asins.add(asin)
-                    elif pos == "2":
-                        row["Organic Rank 2"].append(asin)
-                        if asin in asin_list:
-                            found_asins.add(asin)
-                    elif pos == "3":
-                        row["Organic Rank 3"].append(asin)
-                        if asin in asin_list:
-                            found_asins.add(asin)
-            
-            
-            row["Missing ASINs"] = [asin for asin in asin_list if asin not in found_asins]
-            
-            
-            for col in headers[1:]:  
-                if col != "Missing ASINs":  
-                    if row[col]:
+        email_input = None
+        for selector in email_selectors:
+            try:
+                for attempt in range(2):
+                    try:
+                        elements = driver.find_elements(By.CSS_SELECTOR, selector)
+                        print(f"Selector '{selector}' found {len(elements)} elements")
+                        for idx, element in enumerate(elements):
+                            try:
+                                if element.is_displayed():
+                                    elem_type = element.get_attribute('type')
+                                    elem_name = element.get_attribute('name')
+                                    placeholder = element.get_attribute('placeholder')
+                                    
+                                    if elem_type == 'email' or 'email' in (elem_name or '').lower() or 'email' in (placeholder or '').lower():
+                                        email_input = element
+                                        print(f"Selected email input: type={elem_type}, name={elem_name}")
+                                        break
+                                    elif not email_input and elem_type in ['text', None, '']:
+                                        email_input = element
+                                        print(f"Selected fallback input: type={elem_type}")
+                            except Exception as e:
+                                continue
                         
-                        linked_asins = []
-                        for asin in row[col]:
-                            if asin in asin_list:
-                                linked_asins.append(asin) 
-                            else:
-                                linked_asins.append(f"(Competitor:  ) {asin}")  
-                        row[col] = "\n".join(linked_asins)
-                    else:
-                        row[col] = "No ASIN Ranking"  
-                else:  
-                    if row[col]:
-                        linked_asins = []
-                        for asin in row[col]:
-                            linked_asins.append(asin) 
-                        row[col] = "\n".join(linked_asins)
-                    else:
-                        row[col] = "All ASINs Ranking"  
-            
-            report_data.append(row)
-        
-       
-        report_data.sort(key=lambda x: x["Keyword"])
-        
-        
-
-
-
-
-
-        
-        
-        non_ranking_header = "+-----------------+------------+------------+------------------+------------------+------------------+------------------+"
-        non_ranking_row_format = "| {:<15} | {:<10} | {:<10} | {:<16} | {:<16} | {:<16} | {:<16} |"
-        
-        #
-        print(non_ranking_header)
-        print(non_ranking_row_format.format(
-            "Keywords", "SP AD RANK 1", "SP AD RANK 2", "Organic Rank 1", 
-            "Organic Rank 2", "Organic Rank 3", "MISSING ASIN"
-        ))
-        print("+==================+============+================================+================================+======================+")
-        
-        
-        keyword_groups = {}
-        for row in report_data:
-            keyword = row["Keyword"]
-            if keyword not in keyword_groups:
-                keyword_groups[keyword] = {
-                    "keyword": keyword,
-                    "sp_ad_1": "---",
-                    "sp_ad_2": "---",
-                    "organic_1": "---",
-                    "organic_2": "---",
-                    "organic_3": "---",
-                    "missing_asins": []
-                }
-            
-            
-            has_ranking = False
-            for col in ["SP Ad Rank 1", "SP Ad Rank 2", "Organic Rank 1", "Organic Rank 2", "Organic Rank 3"]:
-                if row[col] != "---":
-                    has_ranking = True
+                        if email_input:
+                            break
+                        break
+                    except Exception as e:
+                        if attempt < 1:
+                            print(f"Retry finding elements: {str(e)[:60]}")
+                            time.sleep(1)
+                        else:
+                            raise
+                
+                if email_input:
                     break
+            except Exception as e:
+                print(f"Selector {selector} error: {str(e)[:60]}")
+                continue
+        
+        if not email_input:
+            raise Exception("Could not find email input field")
+        
+        print("Entering email...")
+        driver.execute_script("""
+            const input = arguments[0];
+            const value = arguments[1];
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        """, email_input, email)
+        time.sleep(2)
+        
+        # Find and fill password
+        print("Looking for password input...")
+        password_selectors = [
+            'input[type="password"]',
+            'input[name="password"]',
+            'input#password'
+        ]
+        
+        password_input = None
+        for selector in password_selectors:
+            try:
+                elements = driver.find_elements(By.CSS_SELECTOR, selector)
+                print(f"Selector '{selector}' found {len(elements)} elements")
+                for element in elements:
+                    if element.is_displayed():
+                        password_input = element
+                        print(f"Found password input with selector: {selector}")
+                        break
+                if password_input:
+                    break
+            except Exception as e:
+                print(f"Selector {selector} error: {str(e)[:60]}")
+                continue
+        
+        if not password_input:
+            # XPath fallback
+            try:
+                print("Trying XPath fallback for password input...")
+                elements = driver.find_elements(By.XPATH, "//input[@type='password']")
+                if elements and elements[0].is_displayed():
+                    password_input = elements[0]
+                    print("Found password input via XPath")
+            except:
+                pass
+        
+        if not password_input:
+            raise Exception("Could not find password input field")
+        
+        print("Entering password...")
+        driver.execute_script("""
+            const input = arguments[0];
+            const value = arguments[1];
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        """, password_input, password)
+        time.sleep(2)
+        
+        # Find and click submit button
+        print("Looking for submit button...")
+        submit_selectors = [
+            'button[type="submit"]',
+            '.MuiButton-contained',
+            'button.MuiButton-containedPrimary',
+            'button[type="button"]'
+        ]
+        
+        submit_button = None
+        for selector in submit_selectors:
+            try:
+                elements = WebDriverWait(driver, 10).until(
+                    EC.presence_of_all_elements_located((By.CSS_SELECTOR, selector))
+                )
+                print(f"Selector '{selector}' found {len(elements)} elements")
+                for idx, element in enumerate(elements):
+                    try:
+                        if element.is_displayed() and element.is_enabled():
+                            # Check if this looks like a submit button
+                            btn_text = element.text.strip().lower()
+                            btn_type = element.get_attribute('type')
+                            print(f"  Button {idx}: text='{btn_text}', type='{btn_type}'")
+                            
+                            if btn_type == 'submit' or 'sign' in btn_text or 'login' in btn_text or 'submit' in btn_text:
+                                submit_button = element
+                                print(f"Selected submit button: '{element.text.strip()}'")
+                                break
+                            # If no specific match and this is the first button, use it as fallback
+                            elif not submit_button:
+                                submit_button = element
+                                print(f"Selected fallback submit button: '{element.text.strip()}'")
+                    except Exception as e:
+                        print(f"  Error checking button {idx}: {str(e)[:60]}")
+                
+                if submit_button:
+                    break
+            except Exception as e:
+                print(f"Selector {selector} error: {str(e)[:60]}")
+                continue
+        
+        if not submit_button:
+            raise Exception("Could not find submit button")
+        
+        print("Clicking submit button...")
+        driver.execute_script("""
+            const button = arguments[0];
+            button.click();
+            button.dispatchEvent(new MouseEvent('click', {
+                bubbles: true,
+                cancelable: true,
+                view: window
+            }));
+        """, submit_button)
+        
+        # Wait for login to complete
+        print("Waiting for login to complete...")
+        max_login_wait = 60
+        start_time = time.time()
+        login_complete = False
+        
+        while time.time() - start_time < max_login_wait:
+            try:
+                current_url = driver.current_url.lower()
+                print(f"Current URL: {current_url}")
+                if "/signin" not in current_url:
+                    print("[OK] Login successful! URL no longer contains /signin")
+                    login_complete = True
+                    break
+            except Exception as url_error:
+                print(f"Error checking URL: {str(url_error)[:60]}")
             
-            if not has_ranking:
-                keyword_groups[keyword]["missing_asins"].extend([asin.split()[0] for asin in row["Missing ASINs"].split("\n") if asin != "---"])
+            time.sleep(2)
         
+        if not login_complete:
+            raise Exception("Timeout waiting for login to complete")
         
-        for keyword_data in keyword_groups.values():
-            if len(keyword_data["missing_asins"]) == len(asin_list):  
-                print(non_ranking_row_format.format(
-                    keyword_data["keyword"],
-                    keyword_data["sp_ad_1"],
-                    keyword_data["sp_ad_2"],
-                    keyword_data["organic_1"],
-                    keyword_data["organic_2"],
-                    keyword_data["organic_3"],
-                    ", ".join(keyword_data["missing_asins"])
-                ))
-                print(non_ranking_header)
+        return True
         
+    except Exception as e:
+        print(f"Login failed: {str(e)}")
+        error_logger.save_error_context(driver, "Login Error", str(e))
+        driver.save_screenshot("login_error.png")
+        return False
+
+
+def check_asins(driver, asin_list):
+    """Check ASINs in the grid and collect ranking data"""
+    if not driver or not asin_list:
+        raise ValueError("Driver and ASIN list are required")
         
-        if report_data:
+    try:
+        # Wait for data grid to load
+        print("\nWaiting for data grid to load...")
+        WebDriverWait(driver, 30).until(
+            EC.presence_of_element_located((By.CSS_SELECTOR, '.MuiDataGrid-root'))
+        )
+        time.sleep(5)
+        
+        # Wait for keywords list
+        print("\nWaiting for keywords list...")
+        try:
+            WebDriverWait(driver, 20).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, '.MuiTypography-root.MuiTypography-body2.MuiListItemText-secondary'))
+            )
+            print("Keywords list found")
+            time.sleep(2)
+        except Exception as e:
+            print(f"Warning: Could not find keywords list: {str(e)}")
+
+        # Attempt to click the first list item
+        try:
+            list_item = WebDriverWait(driver, 10).until(
+                EC.element_to_be_clickable((By.CSS_SELECTOR, '.MuiButtonBase-root.MuiListItem-root.MuiListItem-button'))
+            )
+            try:
+                list_item.click()
+                print("Clicked list item")
+                time.sleep(1)
+            except Exception:
+                driver.execute_script("arguments[0].click();", list_item)
+                time.sleep(1)
+        except Exception:
+            print("Could not find/click list item; continuing to checkbox search")
+
+        # Find the select/unselect all checkbox
+        print("\nLooking for select/unselect all checkbox...")
+        checkbox_selectors = [
+            'input[aria-label="Select all rows"]',
+            'input[aria-label="Unselect all rows"]',
+            'input[type="checkbox"]',
+            ".MuiCheckbox-root input[type='checkbox']"
+        ]
+
+        checkbox = None
+        checkbox_container = None
+
+        for selector in checkbox_selectors:
+            elements = []
+            try:
+                if selector.startswith('//'):
+                    elements = driver.find_elements(By.XPATH, selector)
+                else:
+                    elements = driver.find_elements(By.CSS_SELECTOR, selector)
+            except Exception:
+                elements = []
+
+            print(f"Trying selector: {selector} (found {len(elements)})")
+
+            for el in elements:
+                try:
+                    try:
+                        container = el.find_element(By.XPATH, ".//ancestor::*[contains(@class,'MuiCheckbox-root') or contains(@class,'MuiButtonBase-root')][1]")
+                    except Exception:
+                        try:
+                            container = el.find_element(By.XPATH, '..')
+                        except Exception:
+                            container = el
+
+                    clickable = False
+                    try:
+                        clickable = container.is_displayed() and container.is_enabled()
+                    except Exception:
+                        clickable = False
+
+                    if clickable:
+                        checkbox = el
+                        checkbox_container = container
+                        print(f"Found checkbox via selector: {selector} (container tag: {container.tag_name})")
+                        break
+                except Exception:
+                    continue
+
+            if checkbox:
+                break
+
+        # XPath fallback
+        if not checkbox:
+            try:
+                checkbox = driver.find_element(By.XPATH, "//input[@type='checkbox' and (@aria-label='Select all rows' or @aria-label='Unselect all rows')]")
+                try:
+                    checkbox_container = checkbox.find_element(By.XPATH, ".//ancestor::*[contains(@class,'MuiCheckbox-root') or contains(@class,'MuiButtonBase-root')][1]")
+                except Exception:
+                    checkbox_container = checkbox
+                print("Found checkbox by XPath aria-label fallback")
+            except Exception:
+                checkbox = None
+                checkbox_container = None
+
+        if not checkbox or not checkbox_container:
+            raise Exception("Could not find select all checkbox")
+
+        # Check checkbox state
+        try:
+            aria = checkbox.get_attribute('aria-label') or ''
+            is_checked = driver.execute_script('return arguments[0].checked;', checkbox)
+        except Exception:
+            aria = ''
+            is_checked = False
+
+        print(f"Checkbox aria: {aria}, checked={is_checked}")
+
+        # Click checkbox if not checked
+        if not is_checked:
+            print("Clicking select all checkbox...")
+            try:
+                driver.execute_script("arguments[0].scrollIntoView({block:'center'});", checkbox_container)
+            except Exception:
+                pass
             
-            table_rows = [[row[col] for col in headers] for row in report_data]
+            click_success = False
             
-           
-            email_body = """
+            # Method 1: Try direct click on container
+            try:
+                print("Method 1: Direct click on container...")
+                checkbox_container.click()
+                time.sleep(2)
+                is_checked = driver.execute_script('return arguments[0].checked;', checkbox)
+                if is_checked:
+                    click_success = True
+                    print("[OK] Checkbox checked via direct click")
+            except Exception as e:
+                print(f"Direct click failed: {e}")
+            
+            # Method 2: JavaScript click with proper events
+            if not click_success:
+                try:
+                    print("Method 2: JavaScript click with events...")
+                    driver.execute_script("""
+                        function checkCheckbox(input, container) {
+                            // Focus the container
+                            container.focus();
+                            
+                            // Simulate click events on container
+                            ['mousedown', 'mouseup', 'click'].forEach(eventType => {
+                                container.dispatchEvent(new MouseEvent(eventType, {
+                                    view: window,
+                                    bubbles: true,
+                                    cancelable: true,
+                                    buttons: 1
+                                }));
+                            });
+                            
+                            // Check the input if it's not already checked
+                            if (!input.checked) {
+                                input.checked = true;
+                                input.dispatchEvent(new Event('change', { bubbles: true }));
+                                input.dispatchEvent(new Event('input', { bubbles: true }));
+                            }
+                            
+                            return input.checked;
+                        }
+                        return checkCheckbox(arguments[0], arguments[1]);
+                    """, checkbox, checkbox_container)
+                    time.sleep(2)
+                    is_checked = driver.execute_script('return arguments[0].checked;', checkbox)
+                    if is_checked:
+                        click_success = True
+                        print("[OK] Checkbox checked via JavaScript")
+                except Exception as e:
+                    print(f"JavaScript click failed: {e}")
+            
+            # Method 3: ActionChains click
+            if not click_success:
+                try:
+                    print("Method 3: ActionChains click...")
+                    actions = ActionChains(driver)
+                    actions.move_to_element(checkbox_container)
+                    actions.pause(1)
+                    actions.click()
+                    actions.perform()
+                    time.sleep(2)
+                    is_checked = driver.execute_script('return arguments[0].checked;', checkbox)
+                    if is_checked:
+                        click_success = True
+                        print("[OK] Checkbox checked via ActionChains")
+                except Exception as e:
+                    print(f"ActionChains click failed: {e}")
+            
+            # Method 4: Direct property manipulation
+            if not click_success:
+                try:
+                    print("Method 4: Direct property manipulation...")
+                    driver.execute_script("""
+                        const input = arguments[0];
+                        input.checked = true;
+                        input.disabled = false;
+                        
+                        // Dispatch all relevant events
+                        const events = ['input', 'change', 'click', 'mousedown', 'mouseup'];
+                        events.forEach(eventName => {
+                            const event = new Event(eventName, { bubbles: true, cancelable: true });
+                            input.dispatchEvent(event);
+                        });
+                        
+                        return input.checked;
+                    """, checkbox)
+                    time.sleep(2)
+                    is_checked = driver.execute_script('return arguments[0].checked;', checkbox)
+                    if is_checked:
+                        click_success = True
+                        print("[OK] Checkbox checked via property manipulation")
+                except Exception as e:
+                    print(f"Property manipulation failed: {e}")
+            
+            if not click_success:
+                raise Exception("Failed to check the select-all checkbox after trying all methods")
+            else:
+                print("Select all checkbox successfully checked!")
+        else:
+            print("Checkbox already checked")
+
+        time.sleep(1)
+
+        # Close any open dialogs that might be blocking the page
+        print("\nClosing any open dialogs...")
+        dialog_closed = False
+        max_attempts = 5
+        attempt = 0
+        
+        while attempt < max_attempts and not dialog_closed:
+            attempt += 1
+            print(f"Dialog close attempt {attempt}/{max_attempts}...")
+            
+            try:
+                # Remove all visible dialogs from the DOM
+                driver.execute_script("""
+                    // Remove MuiDialog containers
+                    const dialogs = document.querySelectorAll('.MuiDialog-container[role="presentation"]');
+                    dialogs.forEach(dialog => {
+                        const style = window.getComputedStyle(dialog);
+                        if (style.opacity !== '0' && style.display !== 'none') {
+                            // Try to find and click close button first
+                            const closeBtn = dialog.querySelector('[aria-label="Close"], .MuiIconButton-root');
+                            if (closeBtn && closeBtn.offsetParent !== null) {
+                                closeBtn.click();
+                            } else {
+                                // Hide dialog by setting display none
+                                dialog.style.display = 'none';
+                                dialog.style.visibility = 'hidden';
+                                dialog.style.opacity = '0';
+                            }
+                        }
+                    });
+                    
+                    // Press Escape key
+                    const escapeEvent = new KeyboardEvent('keydown', {
+                        key: 'Escape',
+                        keyCode: 27,
+                        code: 'Escape',
+                        bubbles: true,
+                        cancelable: true
+                    });
+                    document.dispatchEvent(escapeEvent);
+                    window.dispatchEvent(escapeEvent);
+                """)
+                time.sleep(1)
+                
+                # Check if dialogs are still visible
+                remaining_dialogs = driver.execute_script("""
+                    const dialogs = document.querySelectorAll('.MuiDialog-container[role="presentation"]');
+                    let visible = 0;
+                    dialogs.forEach(dialog => {
+                        const style = window.getComputedStyle(dialog);
+                        if (style.opacity !== '0' && style.display !== 'none' && style.visibility !== 'hidden') {
+                            visible++;
+                        }
+                    });
+                    return visible;
+                """)
+                
+                print(f"Remaining visible dialogs: {remaining_dialogs}")
+                
+                if remaining_dialogs == 0:
+                    print("[OK] All dialogs closed")
+                    dialog_closed = True
+                else:
+                    time.sleep(1)
+                    
+            except Exception as e:
+                print(f"Error in dialog detection: {e}")
+            
+        if not dialog_closed:
+            print("Warning: Dialog may still be visible, continuing anyway...")
+        
+        # Wait for any animations to complete
+        time.sleep(2)
+
+        # Change pagination to 100
+        print("\nChanging pagination to 100...")
+        try:
+            # Find the pagination select using the class from the user's HTML
+            # class="MuiSelect-select MuiTablePagination-select MuiSelect-standard MuiInputBase-input css-1cccqvr"
+            pagination_select = WebDriverWait(driver, 10).until(
+                EC.element_to_be_clickable((By.CSS_SELECTOR, '.MuiTablePagination-select'))
+            )
+            
+            # Scroll into view
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", pagination_select)
+            time.sleep(1)
+
+            current_val = pagination_select.text.strip()
+            print(f"Current pagination value: {current_val}")
+            
+            if current_val == '100':
+                print("Pagination already set to 100")
+            else:
+                # Click to open options - Try multiple ways
+                print("Clicking pagination dropdown...")
+                try:
+                    pagination_select.click()
+                except Exception:
+                    driver.execute_script("arguments[0].click();", pagination_select)
+                
+                time.sleep(1)
+                
+                # Find and click '100' option
+                print("Selecting '100' option...")
+                option_clicked = False
+                option_selectors = [
+                    "//li[@role='option' and text()='100']",
+                    "//li[contains(@class, 'MuiMenuItem-root') and text()='100']",
+                    "//li[@data-value='100']",
+                    "//li[normalize-space()='100']"
+                ]
+                
+                for selector in option_selectors:
+                    try:
+                        option = WebDriverWait(driver, 3).until(
+                            EC.element_to_be_clickable((By.XPATH, selector))
+                        )
+                        option.click()
+                        option_clicked = True
+                        print(f"Clicked option using selector: {selector}")
+                        break
+                    except:
+                        continue
+                
+                if not option_clicked:
+                    # Try JS click on the first found element
+                    for selector in option_selectors:
+                        try:
+                            option = driver.find_element(By.XPATH, selector)
+                            driver.execute_script("arguments[0].click();", option)
+                            option_clicked = True
+                            print(f"Clicked option using JS and selector: {selector}")
+                            break
+                        except:
+                            continue
+
+                if option_clicked:
+                    print("[OK] Pagination changed to 100")
+                    time.sleep(3) # Wait for grid reload
+                else:
+                    print("Warning: Could not find '100' option")
+
+        except Exception as e:
+            print(f"Warning: Could not change pagination: {e}")
+
+        # Look for search button
+        print("\nLooking for search button...")
+        
+        # First, let's debug all available buttons
+        all_buttons = driver.find_elements(By.CSS_SELECTOR, 'button')
+        print(f"\n=== ALL BUTTONS DEBUG ===")
+        print(f"Total buttons found: {len(all_buttons)}")
+        for i, btn in enumerate(all_buttons):
+            try:
+                if btn.is_displayed():
+                    text = btn.text.strip()
+                    classes = btn.get_attribute('class')
+                    print(f"Button {i}: Text='{text}' | Classes: {classes[:80]}")
+            except:
+                pass
+        print(f"=== END DEBUG ===\n")
+
+        search_button = None
+        
+        # Strategy 1: Look for containedSecondary first (most specific)
+        try:
+            print("Strategy 1: Looking for MuiButton-containedSecondary...")
+            elements = driver.find_elements(By.CSS_SELECTOR, 'button.MuiButton-containedSecondary')
+            print(f"Found {len(elements)} element(s)")
+            
+            for elem in elements:
+                text = elem.text.strip()
+                is_displayed = elem.is_displayed()
+                is_enabled = elem.is_enabled()
+                print(f"  Element text: '{text}', displayed={is_displayed}, enabled={is_enabled}")
+                
+                if 'search' in text.lower() and 'stop' not in text.lower():
+                    search_button = elem
+                    print(f"[FOUND] Search button via Strategy 1: {text}")
+                    break
+        except Exception as e:
+            print(f"Strategy 1 failed: {e}")
+        
+        # Strategy 2: Use XPath to find button with exact "Search" text (case-insensitive)
+        if not search_button:
+            try:
+                print("\nStrategy 2: Using XPath for 'Search' text (case-insensitive)...")
+                elements = driver.find_elements(By.XPATH, "//button[translate(normalize-space(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='search']")
+                print(f"Found {len(elements)} element(s)")
+                
+                if elements:
+                    for elem in elements:
+                        text = elem.text.strip()
+                        is_displayed = elem.is_displayed()
+                        is_enabled = elem.is_enabled()
+                        print(f"  Element text: '{text}', displayed={is_displayed}, enabled={is_enabled}")
+                        
+                        if is_displayed or is_enabled:  # Be lenient with display check
+                            search_button = elem
+                            print(f"[FOUND] Search button via XPath: {text}")
+                            break
+            except Exception as e:
+                print(f"Strategy 2 failed: {e}")
+        
+        # Strategy 3: Find all contained buttons and filter by exact text
+        if not search_button:
+            try:
+                print("\nStrategy 3: Finding all MuiButton-contained and filtering...")
+                elements = driver.find_elements(By.CSS_SELECTOR, 'button.MuiButton-contained')
+                print(f"Found {len(elements)} button(s) with MuiButton-contained")
+                
+                for element in elements:
+                    text = element.text.strip()
+                    is_displayed = element.is_displayed()
+                    is_enabled = element.is_enabled()
+                    
+                    print(f"  Button: '{text}', displayed={is_displayed}, enabled={is_enabled}")
+                    
+                    # Check for exact "Search" match (case-insensitive)
+                    if text.lower() == 'search':
+                        search_button = element
+                        print(f"[FOUND] Search button via Strategy 3: {text}")
+                        break
+            except Exception as e:
+                print(f"Strategy 3 failed: {e}")
+        
+        # Strategy 4: Direct button index lookup (Button 7 from debug)
+        if not search_button:
+            try:
+                print("\nStrategy 4: Direct button lookup by index...")
+                all_buttons = driver.find_elements(By.CSS_SELECTOR, 'button')
+                print(f"Total buttons: {len(all_buttons)}")
+
+
+                
+                if len(all_buttons) > 7:
+                    elem = all_buttons[7]
+                    text = elem.text.strip()
+                    is_displayed = elem.is_displayed()
+                    is_enabled = elem.is_enabled()
+                    
+                    print(f"  Button 7: '{text}', displayed={is_displayed}, enabled={is_enabled}")
+                    
+                    if text.lower() == 'search':
+                        search_button = elem
+                        print(f"[FOUND] Search button at index 7: {text}")
+            except Exception as e:
+                print(f"Strategy 4 failed: {e}")
+        
+        if not search_button:
+            raise Exception("Could not find search button after trying all strategies")
+
+        # Click search button
+        print("Clicking search button...")
+        
+        # Scroll button into view
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", search_button)
+        time.sleep(1)
+        
+        # Make absolutely sure no dialogs are blocking
+        driver.execute_script("""
+            document.querySelectorAll('.MuiDialog-container, .MuiBackdrop-root').forEach(el => {
+                el.style.display = 'none';
+                el.style.visibility = 'hidden';
+                el.style.pointerEvents = 'none';
+            });
+        """)
+        time.sleep(1)
+
+        click_successful = False
+        
+        # Method 1: Direct property and click
+        try:
+            print("Method 1: Direct click after removing barriers...")
+            driver.execute_script("arguments[0].click();", search_button)
+            click_successful = True
+            print("[OK] Direct click successful")
+        except Exception as e:
+            print(f"  Direct click failed: {str(e)[:80]}")
+
+        # Method 2: Focus and click with events
+        if not click_successful:
+            try:
+                print("Method 2: JavaScript click with events...")
+                driver.execute_script("""
+                    const btn = arguments[0];
+                    btn.focus();
+                    btn.disabled = false;
+                    ['mousedown', 'mouseup', 'click'].forEach(eventType => {
+                        btn.dispatchEvent(new MouseEvent(eventType, {
+                            view: window,
+                            bubbles: true,
+                            cancelable: true,
+                            buttons: 1
+                        }));
+                    });
+                """, search_button)
+                click_successful = True
+                print("[OK] JavaScript click successful")
+            except Exception as e:
+                print(f"  JavaScript click failed: {str(e)[:80]}")
+
+        # Method 3: ActionChains
+        if not click_successful:
+            try:
+                print("Method 3: ActionChains click...")
+                actions = ActionChains(driver)
+                actions.move_to_element(search_button)
+                actions.pause(0.5)
+                actions.click()
+                actions.perform()
+                click_successful = True
+                print("[OK] ActionChains click successful")
+            except Exception as e:
+                print(f"  ActionChains click failed: {str(e)[:80]}")
+
+        # Method 4: Direct Selenium click
+        if not click_successful:
+            try:
+                print("Method 4: Direct Selenium click...")
+                search_button.click()
+                click_successful = True
+                print("[OK] Direct Selenium click successful")
+            except Exception as e:
+                print(f"  Direct Selenium click failed: {str(e)[:80]}")
+
+        if click_successful:
+            print("[OK] Search button clicked successfully")
+        else:
+            print("WARNING: Could not click search button")
+
+        time.sleep(5)
+
+        # Wait for search to start (Stop Search button appears)
+        print("Waiting for search to start...")
+        search_started = False
+        try:
+            for attempt in range(30):
+                try:
+                    # Check for Stop Search button specifically
+                    stop_buttons = driver.find_elements(By.XPATH, "//button[contains(text(), 'Stop Search')]")
+                    if stop_buttons:
+                        print(f"[OK] Search started - Found Stop Search button")
+                        search_started = True
+                        break
+                    
+                    # Also check the secondary button state
+                    secondary_btns = driver.find_elements(By.CSS_SELECTOR, 'button.MuiButton-containedSecondary')
+                    if secondary_btns:
+                        btn_text = secondary_btns[0].text.strip()
+                        print(f"Attempt {attempt+1}: Secondary button text: '{btn_text}'")
+                        
+                        if "Stop" in btn_text or "stop" in btn_text.lower():
+                            print("[OK] Search started (Stop button visible)")
+                            search_started = True
+                            break
+                except Exception as e:
+                    print(f"Error checking button state: {str(e)[:60]}")
+                time.sleep(2)
+            
+            if not search_started:
+                print("Warning: Search may not have started properly")
+        except Exception as e:
+            print(f"Error checking search start: {e}")
+
+        # Wait for search to complete (Stop Search button disappears, Search button returns)
+        print("\nWaiting for search to complete (checking every 0.5 seconds)...")
+        search_completed = False
+        try:
+            max_attempts = 360  # 180 seconds maximum (0.5 second intervals)
+            for attempt in range(max_attempts):
+                try:
+                    # Check for Stop Search button - if it doesn't exist, search is complete
+                    stop_buttons = driver.find_elements(By.XPATH, "//button[contains(text(), 'Stop Search')]")
+                    
+                    if not stop_buttons:  # Stop Search button is gone = search is done
+                        print(f"[OK] Search completed - Stop Search button disappeared")
+                        search_completed = True
+                        break
+                    else:
+                        # Also verify Search button is back
+                        search_btns = driver.find_elements(By.XPATH, "//button[contains(text(), 'Search') and not(contains(text(), 'Stop'))]")
+                        if search_btns:
+                            print(f"[OK] Search completed - Search button returned")
+                            search_completed = True
+                            break
+                        
+                        if attempt % 20 == 0 and attempt > 0:  # Log every 10 seconds
+                            print(f"Still searching... (attempt {attempt+1}, ~{attempt*0.5}s)")
+                            
+                except Exception as e:
+                    if attempt % 20 == 0 and attempt > 0:
+                        print(f"Checking search status... (attempt {attempt+1})")
+                
+                time.sleep(0.5)  # Check every 0.5 seconds for faster detection
+            
+            if search_completed:
+                time.sleep(2)  # Wait for data grid to fully populate
+                print("Data ready for collection")
+            else:
+                print("Warning: Timeout waiting for search to complete (180 seconds) - proceeding anyway")
+        except TimeoutException as e:
+            print(f"Timeout exception: {e} - proceeding anyway")
+        except Exception as e:
+            print(f"Error waiting for search completion: {e}")
+
+        # Collect data
+        print("\nCollecting ranking data...")
+        rows = driver.find_elements(By.CSS_SELECTOR, '.MuiDataGrid-row')
+        print(f"Found {len(rows)} rows")
+
+        data = []
+        asin_set = set(asin_list)
+        matched_asins = set()
+        all_found_asins = set()  # Track all ASINs found in grid
+        
+        # Extract ASIN from cell text
+        def extract_asin_only(cell_text):
+            """Extract only ASIN code from cell text (all ASINs, not just target ones)"""
+            if not cell_text:
+                return ''
+            # First check if any target ASIN is in this cell
+            for asin in asin_list:
+                if asin in cell_text:
+                    return asin
+            
+            # If no target ASIN, try to extract any ASIN (10 char starting with B)
+            words = cell_text.split()
+            for word in words:
+                # Check if this looks like an ASIN (10 chars, starts with B)
+                if len(word) >= 10 and word[:1] == 'B':
+                    potential_asin = word[:10]
+                    # Verify it's alphanumeric
+                    if potential_asin[1:10].isalnum():
+                        return potential_asin
+            return ''
+        
+        # Extract ALL ASINs from cell (including non-target ones)
+        def extract_all_asins_from_cell(cell_text):
+            """Extract all ASIN codes from cell text (10 characters starting with 'B')"""
+            if not cell_text:
+                return []
+            asins = []
+            words = cell_text.split()
+            for word in words:
+                if len(word) >= 10 and word[:1] == 'B' and word[1:10].isalnum():
+                    # This looks like an ASIN
+                    potential_asin = word[:10]
+                    if potential_asin not in asins:
+                        asins.append(potential_asin)
+            return asins
+        
+        for row in rows:
+            try:
+                cells = row.find_elements(By.CSS_SELECTOR, '.MuiDataGrid-cell')
+                row_text = ' '.join([cell.text for cell in cells])
+                
+                # Skip empty rows (rows with no keyword)
+                keyword_text = cells[0].text.strip() if cells else ''
+                if not keyword_text:
+                    print(f"[SKIP] Empty row detected, skipping...")
+                    continue
+                
+                # Collect all ASINs found in ranking columns for every row
+                for i in range(1, 6):  # Columns 1-5 are ranking columns
+                    if i < len(cells):
+                        asins_in_cell = extract_all_asins_from_cell(cells[i].text)
+                        for asin in asins_in_cell:
+                            all_found_asins.add(asin)
+                
+                # Create row data for ALL keywords (not just target ASINs)
+                row_data = {
+                    'asin': cells[0].text if cells else '',  # Use first column as keyword/identifier
+                    'keyword': cells[0].text if cells else '',
+                    'sp_ad_1': extract_asin_only(cells[1].text) if len(cells) > 1 else '',
+                    'sp_ad_2': extract_asin_only(cells[2].text) if len(cells) > 2 else '',
+                    'organic_1': extract_asin_only(cells[3].text) if len(cells) > 3 else '',
+                    'organic_2': extract_asin_only(cells[4].text) if len(cells) > 4 else '',
+                    'organic_3': extract_asin_only(cells[5].text) if len(cells) > 5 else ''
+                }
+                data.append(row_data)
+                
+                # Check if any target ASIN is in this row
+                found_asin = None
+                for potential_asin in asin_set:
+                    if potential_asin in row_text:
+                        found_asin = potential_asin
+                        matched_asins.add(potential_asin)
+                        break
+                
+                if found_asin:
+                    print(f"[FOUND] Keyword: {cells[0].text if cells else 'N/A'} | Target ASIN: {found_asin}")
+                else:
+                    print(f"[KEYWORD] {cells[0].text if cells else 'N/A'}")
+                    
+            except Exception as e:
+                print(f"Error processing row: {str(e)}")
+                continue
+        
+        missing_asins = asin_set - matched_asins
+        if missing_asins:
+            print(f"\nWarning: The following ASINs were not found: {missing_asins}")
+        else:
+            print(f"\nSuccess: All target ASINs were found!")
+
+        # Print all ASINs found in grid results
+        print("\n" + "="*100)
+        print("ALL ASINs FOUND IN GRID RESULTS:")
+        print("="*100)
+        if all_found_asins:
+            sorted_asins = sorted(list(all_found_asins))
+            print(f"Total unique ASINs found: {len(sorted_asins)}")
+            print("\nASIN List with Links:")
+            
+            # Also save to a clickable HTML file
+            html_asins = """
             <html>
             <head>
+                <title>ASIN Results</title>
                 <style>
-                    body { font-family: Arial, sans-serif; }
-                    h1 { color: #2c3e50; margin-bottom: 20px; }
-                    .report-table {
-                        border-collapse: collapse;
-                        width: 100%;
-                        margin-bottom: 20px;
-                        box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-                    }
-                    .report-table th {
-                        background-color: #34495e;
-                        color: white;
-                        padding: 12px;
-                        text-align: left;
-                        font-weight: bold;
-                    }
-                    .report-table td {
-                        padding: 10px;
-                        border-bottom: 1px solid #ddd;
-                    }
-                    .report-table tr:nth-child(even) {
-                        background-color: #f9f9f9;
-                    }
-                    .report-table tr:hover {
-                        background-color: #f5f5f5;
-                    }
-                    .summary-box {
-                        background-color: #f8f9fa;
-                        border: 1px solid #dee2e6;
-                        border-radius: 4px;
-                        padding: 15px;
-                        margin-top: 20px;
-                    }
-                    .stats-container {
-                        display: grid;
-                        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-                        gap: 15px;
-                        margin-top: 15px;
-                    }
-                    .stat-box {
-                        background-color: white;
-                        padding: 10px;
-                        border-radius: 4px;
-                        box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-                    }
-                    .missing {
-                        color: #e74c3c;
-                    }
-                    .ranking, .ranking .asin-link {
-                        color: #27ae60;  /* Green for listed ASINs */
-                        text-decoration: none;
-                    }
-                    .competitor, .competitor .asin-link {
-                        color: #e74c3c;  /* Red for competitor ASINs */
-                        text-decoration: none;
-                    }
-                    .ranking .asin-link:hover,
-                    .competitor .asin-link:hover {
-                        text-decoration: underline;
-                    }
+                    body { font-family: Arial, sans-serif; margin: 20px; }
+                    .container { max-width: 600px; }
+                    .asin-item { margin: 15px 0; padding: 10px; background: #f5f5f5; border-radius: 5px; }
+                    a { color: #146EB4; text-decoration: none; font-weight: bold; font-size: 16px; }
+                    a:hover { text-decoration: underline; }
+                    .target { color: green; font-weight: bold; }
+                    .competitor { color: #FF9900; font-weight: bold; }
                 </style>
             </head>
             <body>
-                <h1>ASIN Ranking Report</h1>
-                <table class="report-table">
-                    <thead>
-                        <tr>
-                            <th>Keywords</th>
-                            <th>SP AD RANK 1</th>
-                            <th>SP AD RANK 2</th>
-                            <th>Organic Ranking 1</th>
-                            <th>Organic Ranking 2</th>
-                            <th>Organic Ranking 3</th>
-                            <th>MISSING ASIN</th>
-                        </tr>
-                    </thead>
-                    <tbody>
+                <div class="container">
+                    <h1>Amazon ASIN Results</h1>
+                    <p>Total unique ASINs found: """ + str(len(sorted_asins)) + """</p>
             """
             
-           
-            for row in table_rows:
-                email_body += "<tr>"
-                for idx, cell in enumerate(row):
-                    cell_content = cell
-                    if idx > 0:  
-                        if cell in ["No ASIN Ranking", "All ASINs Ranking"]:
-                            cell_content = f'<span class="missing">{cell}</span>'
-                        else:
-                            asins = cell.split("\n")
-                            asin_links = []
-                            for asin in asins:
-                                if asin != "No ASIN Ranking" and asin != "All ASINs Ranking":
-                                    if asin.startswith("(Competitor"):
-                                        
-                                        asin_code = asin.split()[-1]  
-                                        amazon_url = f"https://amazon.in/dp/{asin_code}"
-                                        asin_links.append(
-                                            f'<span class="competitor" style="color: #e74c3c;">'
-                                            f'<a class="asin-link" href="{amazon_url}" target="_blank" style="color: inherit; text-decoration: none;">{asin_code}</a>'
-                                            f'</span>'
-                                        )
-                                    else:
-                                        
-                                        amazon_url = f"https://amazon.in/dp/{asin}"
-                                        asin_links.append(
-                                            f'<span class="ranking" style="color: #27ae60;">'
-                                            f'<a class="asin-link" href="{amazon_url}" target="_blank" style="color: inherit; text-decoration: none;">{asin}</a>'
-                                            f'</span>'
-                                        )
-                            cell_content = "<br>".join(asin_links)
-                    email_body += f"<td>{cell_content}</td>"
-                email_body += "</tr>"
-            
-           
-            email_body += """
-                    </tbody>
-                </table>
-                <div class="summary-box">
-                    <h2>Summary</h2>
-                    <div class="stats-container">
-            """
-            
-           
-            email_body += f"""
-                        <div class="stat-box">
-                            <strong>Total Keywords Analyzed:</strong><br>
-                            {len(report_data)}
-                        </div>
-                        <div class="stat-box">
-                            <strong>Keywords with Missing ASINs:</strong><br>
-                            {sum(1 for row in report_data if row["Missing ASINs"] != "---")}
-                        </div>
-            """
-            
-           
-            for pos in ["SP Ad Rank 1", "SP Ad Rank 2", "Organic Rank 1", "Organic Rank 2", "Organic Rank 3"]:
-                keywords_with_pos = sum(1 for row in report_data if row[pos] != "---")
-                email_body += f"""
-                        <div class="stat-box">
-                            <strong>Keywords with {pos}:</strong><br>
-                            {keywords_with_pos}
-                        </div>
+            for asin in sorted_asins:
+                is_target = "[TARGET]" if asin in asin_list else "[COMPETITOR]"
+                target_class = "target" if asin in asin_list else "competitor"
+                amazon_link = f"https://www.amazon.in/dp/{asin}"
+                
+                # Console output with clickable link format
+                print(f"  <a href='{amazon_link}'>{asin}</a> <span class='{target_class}'>{is_target}</span>")
+                
+                # Add to HTML file
+                html_asins += f"""
+                    <div class="asin-item">
+                        <a href="{amazon_link}" target="_blank">{asin}</a>
+                        <span class="{target_class}"> {is_target}</span>
+                    </div>
                 """
             
-            email_body += """
-                    </div>
+            html_asins += """
                 </div>
             </body>
             </html>
             """
             
+            # Save HTML file
             try:
-                current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                subject = f"AMAZON ASIN Ranking Report - {len(report_data)} Keywords Analyzed - {current_time}"
-                if not send_email(subject, email_body, content_type="html"):
-                    print("Warning: Failed to send ranking report email")
+                with open("asin_results.html", "w", encoding="utf-8") as f:
+                    f.write(html_asins)
+                print(f"\n[SAVED] Clickable ASIN list saved to: asin_results.html")
             except Exception as e:
-                print(f"Error sending ranking report email: {str(e)}")
-        
-    except Exception as e:
-        print(f"Error during ASIN checking: {str(e)}")
-        
+                print(f"Error saving HTML file: {e}")
+        else:
+            print("No ASINs found in grid results")
+        print("="*100)
 
+        # Print results
+        print("\nRanking Results for Target ASINs:")
+        print("="*100)
+        print(f"{'ASIN':<15} {'Keyword':<40} {'SP Ad 1':<12} {'SP Ad 2':<12}")
+        print("-"*100)
 
-load_dotenv()
-
-
-SIGNIN_URL = os.getenv('SIGNIN_URL') 
-WEBSITE_URL = "https://app.sellermate.ai/liveads?wid=667147051a73f60d1f5787b2&aid=6671474f6b8eb6ed27529c98&sm=live-ads-main"
-SELLERMATE_EMAIL = os.getenv('SELLERMATE_EMAIL')
-SELLERMATE_PASSWORD = os.getenv('SELLERMATE_PASSWORD')
-
-
-if not all([SIGNIN_URL, WEBSITE_URL, SELLERMATE_EMAIL, SELLERMATE_PASSWORD]):
-    raise ValueError("Missing required environment variables. Please check your .env file.")
-CHROME_PROFILE_PATH = os.getenv('CHROME_PROFILE_PATH', 'Default')
-HEADLESS_MODE = os.getenv('HEADLESS_MODE', 'False').lower() == 'true'
-WAIT_TIME = int(os.getenv('WAIT_TIME', 10))
-MAX_RETRIES = int(os.getenv('MAX_RETRIES', 3))
-
-def setup_driver():
-    chrome_options = Options()
-    chrome_options.add_argument('--no-sandbox')
-    chrome_options.add_argument('--disable-dev-shm-usage')
-    chrome_options.add_argument('--disable-gpu')
-    chrome_options.add_argument('--disable-extensions')
-    chrome_options.add_argument('--disable-software-rasterizer')
-    chrome_options.add_experimental_option('excludeSwitches', ['enable-logging'])
-    
-
-    try:
-
-        service = ChromeService(ChromeDriverManager().install())
-        driver = webdriver.Chrome(service=service, options=chrome_options)
-        driver.maximize_window()
-        print("Chrome driver created successfully")
-        return driver
-    except Exception as initial_error:
-        print(f"Initial Chrome driver creation failed: {initial_error}")
-        
-        try:
-
-            chrome_options = Options()
-            chrome_options.add_argument('--no-sandbox')
-            service = ChromeService(ChromeDriverManager().install())
-            driver = webdriver.Chrome(service=service, options=chrome_options)
-            driver.maximize_window()
-            print("Chrome driver created with minimal options")
-            return driver
-        except Exception as e:
-            print(f"Error creating Chrome driver with minimal options: {e}")
-            raise
-
-def login_with_credentials(driver):
-    try:
-        if not SELLERMATE_EMAIL or not SELLERMATE_PASSWORD:
-            raise ValueError("Sellermate credentials not found in .env file")
-        
-        print("Waiting for login form...")
-        
-        time.sleep(5)
-        
-        try:
-    
-            print("Attempting to fill email...")
-            email_script = f"""
-                let emailInput = document.querySelector('input[type="email"]') || 
-                               document.querySelector('input[name="email"]') ||
-                               document.querySelector('#email') ||
-                               Array.from(document.querySelectorAll('input')).find(el => el.placeholder && el.placeholder.toLowerCase().includes('email'));
-                if (emailInput) {{
-                    emailInput.value = '{SELLERMATE_EMAIL}';
-                    emailInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                    return true;
-                }}
-                return false;
-            """
-            email_filled = driver.execute_script(email_script)
-            if not email_filled:
-                raise Exception("Could not find email input field")
-            
-            time.sleep(2)
-            
-            
-            print("Attempting to fill password...")
-            password_script = f"""
-                let passwordInput = document.querySelector('input[type="password"]') || 
-                                  document.querySelector('input[name="password"]') ||
-                                  document.querySelector('#password');
-                if (passwordInput) {{
-                    passwordInput.value = '{SELLERMATE_PASSWORD}';
-                    passwordInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                    return true;
-                }}
-                return false;
-            """
-            password_filled = driver.execute_script(password_script)
-            if not password_filled:
-                raise Exception("Could not find password input field")
-            
-            time.sleep(2)
-            
-
-            print("Attempting to find and click submit button...")
-            submit_script = """
-                let submitButton = document.querySelector('button[type="submit"]') ||
-                                 Array.from(document.querySelectorAll('button')).find(el => 
-                                     el.textContent.toLowerCase().includes('sign in') || 
-                                     el.textContent.toLowerCase().includes('login')
-                                 );
-                if (submitButton) {
-                    submitButton.click();
-                    return true;
-                }
-                return false;
-            """
-            button_clicked = driver.execute_script(submit_script)
-            if not button_clicked:
-                raise Exception("Could not find submit button")
-            
-        except Exception as e:
-            print(f"JavaScript injection failed: {str(e)}")
-
-            print("Trying fallback method...")
-            
-            
-            email_input = WebDriverWait(driver, 10).until(
-                EC.presence_of_element_located((By.CSS_SELECTOR, 'input[type="email"], input[name="email"]'))
-            )
-            email_input.clear()
-            email_input.send_keys(SELLERMATE_EMAIL)
-            
-            
-            password_input = WebDriverWait(driver, 10).until(
-                EC.presence_of_element_located((By.CSS_SELECTOR, 'input[type="password"]'))
-            )
-            password_input.clear()
-            password_input.send_keys(SELLERMATE_PASSWORD)
-            
-            
-            submit_button = WebDriverWait(driver, 10).until(
-                EC.element_to_be_clickable((By.CSS_SELECTOR, 'button[type="submit"]'))
-            )
-            submit_button.click()
-        
-
-        print("Waiting for login to complete...")
-        time.sleep(5) 
-        
-
-        max_wait = 30
-        start_time = time.time()
-        login_successful = False
-        
-        while time.time() - start_time < max_wait:
+        for row in data:
             try:
-
-                current_url = driver.current_url
-                print(f"Current URL: {current_url}")
+                asin = row['asin'] if row['asin'] else 'N/A'
+                keyword = row['keyword'].replace('\u2033', '"').replace('\u2032', "'") if row['keyword'] else ''
+                sp_ad_1 = row['sp_ad_1'].replace('\u2033', '"').replace('\u2032', "'") if row['sp_ad_1'] else ''
+                sp_ad_2 = row['sp_ad_2'].replace('\u2033', '"').replace('\u2032', "'") if row['sp_ad_2'] else ''
                 
-                if "/signin" not in current_url.lower():
-                    login_successful = True
-                    break
-                
-                time.sleep(2)
-            except:
-                time.sleep(2)
+                # Safely encode output
+                output_line = f"{asin:<15} {keyword:<40} {sp_ad_1:<12} {sp_ad_2:<12}"
+                try:
+                    print(output_line)
+                except UnicodeEncodeError:
+                    # If encoding fails, try encoding with errors='replace'
+                    print(output_line.encode('utf-8', errors='replace').decode('utf-8'))
+            except Exception as print_error:
+                try:
+                    print(f"Error printing row: {str(print_error)[:100]}")
+                except:
+                    pass
                 continue
-        
-        if not login_successful:
-            raise Exception("Login verification failed - still on login page")
-            
-        print("Successfully logged in with credentials")
-        
+
+        print("="*100)
+        print(f"Data collection complete! Found {len(data)} results for {len(matched_asins)} target ASIN(s)")
+
+        # Generate and send HTML email report
+        if data:
+            try:
+                print("\nGenerating and sending email report...")
+                html_report = create_asin_report_html(data, asin_list)
+                
+                subject = f"Amazon ASIN Ranking Report - {len(data)} Keywords"
+                
+                if send_email(subject, html_report, is_html=True):
+                    print("[SUCCESS] Email report sent successfully!")
+                else:
+                    print("[FAILED] Failed to send email report")
+            except Exception as email_error:
+                print(f"Error generating/sending email: {str(email_error)}")
+        else:
+            print("WARNING: No data to send - email report skipped")
+
     except Exception as e:
-        print(f"Error during login: {e}")
+        try:
+            error_msg = str(e)
+            # Remove problematic characters
+            error_msg = error_msg.encode('ascii', errors='ignore').decode('ascii')
+            if error_msg:
+                print(f"\nError checking ASINs: {error_msg}")
+                error_logger.save_error_context(driver, "ASIN Check Error", error_msg)
+            else:
+                print("\nError checking ASINs: An error occurred (unable to display message)")
+                error_logger.save_error_context(driver, "ASIN Check Error", "Undisplayable error")
+        except:
+            print("\nError checking ASINs: An error occurred")
+        try:
+            driver.save_screenshot("asin_check_error.png")
+        except:
+            pass
         raise
 
-def scrape_website(signin_url, target_url, search_button_selector):
+
+def main():
+    """Main execution function"""
     driver = None
     try:
-        driver = setup_driver()
+        load_dotenv()
+        signin_url = os.getenv('SIGNIN_URL', 'https://app.sellermate.ai/signin')
+        email = os.getenv('SELLERMATE_EMAIL')
+        password = os.getenv('SELLERMATE_PASSWORD')
+        target_url = "https://app.sellermate.ai/liveads?wid=667147051a73f60d1f5787b2&aid=6671474f6b8eb6ed27529c98&sm=live-ads-main"
         
-        print("Navigating to signin page...")
-        driver.get(signin_url)
-        print(f"Current URL before login: {driver.current_url}")
+        if not email or not password:
+            raise ValueError("Missing required environment variables. Please set SELLERMATE_EMAIL and SELLERMATE_PASSWORD in .env file")
         
+        asin_list = ["B0FDLB7BQZ", "B0FFM8M9B5", "B0FFMQB3KL", "B0FZC6YLKG", "B0FZJNZS65"]
         
-        print("Attempting to login with credentials...")
-        login_with_credentials(driver)
+        print(f"\nStarting web scraper for ASINs: {', '.join(asin_list)}")
         
+        driver = chrome_config.setup_driver(headless_mode=False)
+        if not driver:
+            raise Exception("Failed to create WebDriver")
         
-        print(f"Navigating to target URL: {target_url}")
-        driver.get(target_url)
-        time.sleep(5) 
+        print("\nStarting scraping process...")
         
-        
-        print("Looking for SaveAltIcon button...")
         try:
+            print(f"Navigating to signin page: {signin_url}")
+            driver.get(signin_url)
             
-            save_alt_button = WebDriverWait(driver, 20).until(
-                EC.element_to_be_clickable((By.CSS_SELECTOR, 'button[aria-label="list"]'))
-            )
+            if not login(driver, email, password):
+                raise Exception("Login failed")
             
+            print(f"\nNavigating to target page: {target_url}")
+            try:
+                driver.get(target_url)
+                print("Page navigation initiated, waiting for load...")
+                WebDriverWait(driver, 60).until(
+                    lambda d: d.execute_script('return document.readyState') == 'complete'
+                )
+                print("Page loaded successfully")
+            except TimeoutException:
+                print("Warning: Page load timeout, continuing anyway...")
+            time.sleep(5)
             
-            if save_alt_button.find_element(By.CSS_SELECTOR, 'svg[data-testid="SaveAltIcon"]'):
-                print("Found SaveAltIcon button, attempting to click...")
-                
-                
-                driver.execute_script("arguments[0].scrollIntoView(true);", save_alt_button)
-                time.sleep(2)
-                
-                
+            print("\nLooking for SaveAltIcon button...")
+            
+            save_button = None
+            selectors = [
+                '[data-testid="SaveAltIcon"]',
+                'svg[data-testid="SaveAltIcon"]',
+                'button svg[data-testid="SaveAltIcon"]',
+                'button.MuiButtonBase-root:has(svg)',
+                'button.MuiIconButton-root',
+            ]
+            
+            for selector in selectors:
                 try:
-                    save_alt_button.click()
-                except:
-                    driver.execute_script("arguments[0].click();", save_alt_button)
-                
-                print("Successfully clicked SaveAltIcon button")
-                time.sleep(5)  
-                
-                
-                print("Looking for list item button...")
-                try:
+                    print(f"Trying selector: {selector}")
+                    elements = driver.find_elements(By.CSS_SELECTOR, selector)
                     
-                    time.sleep(5)  
-                    
-                    
-                    selectors = [
-                        '.MuiListItem-root.MuiListItem-button',
-                        '.MuiListItem-button',
-                        '[role="button"].MuiListItem-root',
-                        '.css-bpwq77',  
-                        '//div[contains(@class, "MuiListItem-root") and contains(@class, "MuiListItem-button")]'  # XPath
-                    ]
-                    
-                    list_item = None
-                    for selector in selectors:
+                    for element in elements:
                         try:
-                            if selector.startswith('//'):
-                               
-                                list_item = WebDriverWait(driver, 10).until(
-                                    EC.presence_of_element_located((By.XPATH, selector))
-                                )
-                            else:
-                                
-                                list_item = WebDriverWait(driver, 10).until(
-                                    EC.presence_of_element_located((By.CSS_SELECTOR, selector))
-                                )
-                            if list_item:
-                                print(f"Found list item with selector: {selector}")
-                                break
+                            if element.is_displayed():
+                                if 'button' not in selector:
+                                    save_button = element.find_element(By.XPATH, "ancestor::button")
+                                else:
+                                    save_button = element
+                                    
+                                if save_button and save_button.is_displayed() and save_button.is_enabled():
+                                    print(f"Found clickable button with selector: {selector}")
+                                    break
                         except:
                             continue
-                    
-                    if not list_item:
-                        raise Exception("Could not find list item with any selector")
-                    
-                    
-                    time.sleep(2)  
-                    
-                    
-                    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", list_item)
-                    time.sleep(2)
-                    
-                    
-                    print("Attempting to click list item...")
-                    click_success = False
-                    
-                    
-                    try:
-                        list_item.click()
-                        click_success = True
-                        print("Direct click successful")
-                    except Exception as e:
-                        print(f"Direct click failed: {str(e)}")
-                    
-                    
-                    if not click_success:
-                        try:
-                            driver.execute_script("arguments[0].click();", list_item)
-                            click_success = True
-                            print("JavaScript click successful")
-                        except Exception as e:
-                            print(f"JavaScript click failed: {str(e)}")
-                    
-                    
-                    if not click_success:
-                        try:
-                            from selenium.webdriver.common.action_chains import ActionChains
-                            actions = ActionChains(driver)
-                            actions.move_to_element(list_item).click().perform()
-                            click_success = True
-                            print("Action chains click successful")
-                        except Exception as e:
-                            print(f"Action chains click failed: {str(e)}")
-                    
-                    if not click_success:
-                        raise Exception("All click methods failed")
-                    print("Successfully clicked list item button")
-                    time.sleep(5)  
-                    
-                    
-                    print("Looking for select all checkbox...")
-                    try:
-                        
-                        select_all_checkbox = WebDriverWait(driver, 20).until(
-                            EC.presence_of_element_located((By.CSS_SELECTOR, 
-                                'input.PrivateSwitchBase-input.css-1m9pwf3[aria-label="Select all rows"]'))
-                        )
-                        
-
-                        checkbox_wrapper = select_all_checkbox.find_element(By.XPATH, "./..")
-                        
-                        
-                        driver.execute_script("arguments[0].scrollIntoView(true);", checkbox_wrapper)
-                        time.sleep(2)
-                        
-                        
-                        print("Attempting to click select all checkbox...")
-                        
-                        def try_click_methods():
                             
-                            try:
-                                checkbox_wrapper.click()
-                                return True
-                            except:
-                                print("Direct click failed, trying JavaScript...")
-                            
-                            
-                            try:
-                                driver.execute_script("arguments[0].click();", checkbox_wrapper)
-                                return True
-                            except:
-                                print("JavaScript click failed, trying checkbox state change...")
-                            
-                            
-                            try:
-                                driver.execute_script("""
-                                    arguments[0].checked = true;
-                                    arguments[0].dispatchEvent(new Event('change', { bubbles: true }));
-                                """, select_all_checkbox)
-                                return True
-                            except:
-                                print("All click methods failed")
-                                return False
-                        
-                        if not try_click_methods():
-                            raise Exception("Could not click checkbox with any method")
-                        
-                        print("Successfully clicked select all checkbox")
-                        time.sleep(3) 
-                        
-                       
-                        print("Looking for search button...")
-                        try:
-                            
-                            secondary_button = WebDriverWait(driver, 20).until(
-                                EC.element_to_be_clickable((By.CSS_SELECTOR, 
-                                    'button.MuiButton-containedSecondary.css-110n6hv'))
-                            )
-                            
-                           
-                            driver.execute_script("arguments[0].scrollIntoView(true);", secondary_button)
-                            time.sleep(2)
-                            
-                            
-                            print("Attempting to click search button...")
-                            try:
-                                secondary_button.click()
-                            except:
-                                print("Direct click failed, trying JavaScript...")
-                                try:
-                                    driver.execute_script("arguments[0].click();", secondary_button)
-                                except:
-                                    print("JavaScript click failed")
-                                    raise
-                            
-                            print("Successfully clicked search button")
-                            print("Waiting for search operation to complete...")
-                            
-                            
-                            try:
-    
-                                loading_selectors = [
-                                    '.MuiCircularProgress-root',  
-                                    '[role="progressbar"]',      
-                                    '.MuiLinearProgress-root'    
-                                ]
-                                
-                                for selector in loading_selectors:
-                                    try:
-                                        WebDriverWait(driver, 30).until(
-                                            EC.presence_of_element_located((By.CSS_SELECTOR, selector))
-                                        )
-                                        print(f"Loading indicator found: {selector}")
-        
-                                        WebDriverWait(driver, 300).until(
-                                            EC.invisibility_of_element_located((By.CSS_SELECTOR, selector))
-                                        )
-                                        print("Loading completed")
-                                        break
-                                    except:
-                                        continue
-                                
-
-                                time.sleep(5)
-                                
-
-                                print("Checking for data grid...")
-                                WebDriverWait(driver, 30).until(
-                                    EC.presence_of_element_located((By.CSS_SELECTOR, '.MuiDataGrid-root'))
-                                )
-                                
-                                
-                                WebDriverWait(driver, 30).until(
-                                    lambda d: len(d.find_elements(By.CSS_SELECTOR, '.MuiDataGrid-row')) > 0
-                                )
-                                
-                                print("Data loaded successfully")
-                                
-                            except Exception as e:
-                                print(f"Warning: Issue while waiting for data to load: {str(e)}")
-                                print("Continuing with available data...")
-
-                            
-                            try:
-                                print("Attempting to set rows per page...")
-                                
-                                native_input = WebDriverWait(driver, 20).until(
-                                    EC.presence_of_element_located((By.CSS_SELECTOR, '.MuiSelect-nativeInput'))
-                                )
-                                
-                                set_value_script = """
-                                    // Get the native input and its parent select element
-                                    const input = arguments[0];
-                                    const select = input.closest('.MuiTablePagination-input');
-                                    
-                                    // Set the value on the native input
-                                    input.value = '100';
-                                    
-                                    // Create and dispatch events
-                                    const inputEvent = new Event('input', { bubbles: true });
-                                    const changeEvent = new Event('change', { bubbles: true });
-                                    
-                                    // Dispatch events
-                                    input.dispatchEvent(inputEvent);
-                                    input.dispatchEvent(changeEvent);
-                                    
-                                    // Update the select display value
-                                    if (select) {
-                                        const display = select.querySelector('.MuiSelect-select');
-                                        if (display) {
-                                            display.textContent = '100';
-                                        }
-                                    }
-                                    
-                                    return true;
-                                """
-                                
-                                success = driver.execute_script(set_value_script, native_input)
-                                if success:
-                                    print("Successfully updated rows per page value")
-                                    
-                               
-                                try:
-                                    display_element = driver.find_element(By.CSS_SELECTOR, '.MuiSelect-select')
-                                    driver.execute_script("arguments[0].click();", display_element)
-                                    time.sleep(1)
-                                    driver.execute_script("arguments[0].click();", display_element)  # Click again to close
-                                except Exception as e:
-                                    print(f"Warning: Could not perform confirmation clicks: {str(e)}")
-                                
-                                
-                                time.sleep(5)
-                                
-                                
-                                try:
-                                    
-                                    native_value = native_input.get_attribute('value')
-                                    display_element = driver.find_element(By.CSS_SELECTOR, '.MuiSelect-select')
-                                    display_value = display_element.text.strip()
-                                    
-                                    print(f"Native input value: {native_value}")
-                                    print(f"Display value: {display_value}")
-                                    
-                                    if native_value != "100" or display_value != "100":
-                                        print("Warning: Rows per page value did not update as expected")
-                                        
-                                        driver.execute_script("""
-                                            const select = document.querySelector('.MuiTablePagination-select');
-                                            if (select) {
-                                                select.innerText = '100';
-                                                select.dispatchEvent(new Event('change', { bubbles: true }));
-                                            }
-                                        """)
-                                except Exception as e:
-                                    print(f"Could not verify rows per page value: {str(e)}")
-                                
-                            except Exception as e:
-                                print(f"Warning: Could not set rows per page: {str(e)}")
-                            
-                            print("Checking if page is fully loaded...")
-                            try:
-                                WebDriverWait(driver, 20).until(
-                                    EC.presence_of_element_located((By.CSS_SELECTOR, '.MuiDataGrid-root'))
-                                )
-                                print("Grid is loaded, proceeding with ASIN verification...")
-                            except Exception as e:
-                                print("Warning: Grid loading check timed out, but proceeding anyway...")
-                            
-                           
-                            print("Starting ASIN verification...")
-                            
-                            
-                            asin_list = [
-                                "B0FDLB7BQZ",  
-                                "B0FFM8M9B5",
-                                "B0FFMQB3KL",
-                                
-                            ]
-                            
-                           
-                            check_asins(driver, asin_list)
-                            print("ASIN verification completed")
-                            
-                            print("Process completed successfully")
-                            return  
-                            
-                        except Exception as e:
-                            print(f"Error clicking secondary button: {str(e)}")
-                            with open("secondary_button_page_source.html", "w", encoding="utf-8") as f:
-                                f.write(driver.page_source)
-                            raise Exception(f"Failed to click secondary button: {str(e)}")
-                        
-                    except Exception as e:
-                        print(f"Error with select all checkbox: {str(e)}")
-                        
-                        with open("checkbox_page_source.html", "w", encoding="utf-8") as f:
-                            f.write(driver.page_source)
-                        raise Exception(f"Failed to handle checkbox: {str(e)}")
-                    
+                    if save_button:
+                        break
                 except Exception as e:
-                    print(f"Error clicking list item: {str(e)}")
+                    print(f"Selector {selector} failed: {str(e)}")
+                    continue
+            
+            if not save_button:
+                try:
+                    save_button = driver.find_element(By.XPATH, "//button[.//svg[contains(@class, 'MuiSvgIcon-root')]]")
+                except:
+                    pass
                     
-                    with open("list_item_page_source.html", "w", encoding="utf-8") as f:
-                        f.write(driver.page_source)
-                    raise Exception(f"Failed to click list item: {str(e)}")
-                
-            else:
-                raise Exception("Found button but it doesn't contain SaveAltIcon")
-                
+            if not save_button:
+                with open("button_search_debug.html", "w", encoding="utf-8") as f:
+                    f.write(driver.page_source)
+                raise Exception("Could not find SaveAltIcon button after trying all selectors")
+
+            print("Found SaveAltIcon button, attempting to click...")
+            
+            driver.execute_script("""
+                arguments[0].scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'center',
+                    inline: 'center'
+                });
+            """, save_button)
+            time.sleep(2)
+            
+            click_successful = False
+            
+            try:
+                print("Attempting JavaScript click...")
+                driver.execute_script("""
+                    function clickElement(element) {
+                        element.dispatchEvent(new MouseEvent('mousedown', {
+                            bubbles: true,
+                            cancelable: true,
+                            view: window
+                        }));
+                        
+                        element.dispatchEvent(new MouseEvent('mouseup', {
+                            bubbles: true,
+                            cancelable: true,
+                            view: window
+                        }));
+                        
+                        element.dispatchEvent(new MouseEvent('click', {
+                            bubbles: true,
+                            cancelable: true,
+                            view: window
+                        }));
+                    }
+                    clickElement(arguments[0]);
+                """, save_button)
+                click_successful = True
+            except Exception as js_error:
+                print(f"JavaScript click failed: {str(js_error)}")
+            
+            if not click_successful:
+                try:
+                    print("Attempting ActionChains click...")
+                    actions = ActionChains(driver)
+                    actions.move_to_element(save_button)
+                    actions.pause(1)
+                    actions.click()
+                    actions.perform()
+                    click_successful = True
+                except Exception as action_error:
+                    print(f"ActionChains click failed: {str(action_error)}")
+            
+            if not click_successful:
+                try:
+                    print("Attempting direct click...")
+                    WebDriverWait(driver, 10).until(
+                        EC.element_to_be_clickable((By.CSS_SELECTOR, 'button.MuiButtonBase-root'))
+                    )
+                    save_button.click()
+                    click_successful = True
+                except Exception as click_error:
+                    print(f"Direct click failed: {str(click_error)}")
+            
+            if not click_successful:
+                raise Exception("All click methods failed")
+            
+            print("SaveAltIcon clicked successfully")
+            time.sleep(2)
+            
+            check_asins(driver, asin_list)
+            
         except Exception as e:
-            print(f"Error clicking SaveAltIcon: {str(e)}")
-            with open("page_source.html", "w", encoding="utf-8") as f:
-                f.write(driver.page_source)
+            try:
+                error_msg = str(e)
+                # Remove problematic characters
+                error_msg = error_msg.encode('ascii', errors='ignore').decode('ascii')
+                if error_msg:
+                    print(f"Error during scraping: {error_msg}")
+                    error_logger.save_error_context(driver, "Scraping Error", error_msg)
+                else:
+                    print("Error during scraping: An error occurred (unable to display message)")
+                    error_logger.save_error_context(driver, "Scraping Error", "Undisplayable error")
+            except:
+                print("Error during scraping: An error occurred")
+            try:
+                driver.save_screenshot("scraping_error.png")
+            except:
+                pass
             raise
         
-        
     except Exception as e:
-        print(f"An error occurred: {e}")
-    
+        try:
+            error_msg = str(e)
+            # Remove problematic characters
+            error_msg = error_msg.encode('ascii', errors='ignore').decode('ascii')
+            if error_msg:
+                print(f"\nError during execution: {error_msg}")
+            else:
+                print("\nError during execution: An error occurred (unable to display message)")
+            if driver:
+                error_logger.save_error_context(driver, "Main Error", error_msg if error_msg else "Undisplayable error")
+                try:
+                    driver.save_screenshot("main_error.png")
+                except:
+                    pass
+        except:
+            print("\nError during execution: An error occurred")
     finally:
         if driver:
-            driver.quit()
+            try:
+                driver.quit()
+            except Exception as e:
+                print(f"\nError during cleanup: {str(e)}")
+
 
 if __name__ == "__main__":
-    if not WEBSITE_URL:
-        print("Error: Please set the WEBSITE_URL in the .env file")
-        exit(1)
-    
-    
-        
-    search_button_selector = ".MuiButton-containedSecondary.css-110n6hv"  
-    
-    
-    for attempt in range(MAX_RETRIES):
-        try:
-            scrape_website(SIGNIN_URL, WEBSITE_URL, search_button_selector)
-            break
-        except Exception as e:
-            if attempt < MAX_RETRIES - 1:
-                print(f"Attempt {attempt + 1} failed: {e}")
-                print(f"Retrying in {WAIT_TIME} seconds...")
-                time.sleep(WAIT_TIME)
-            else:
-                print(f"All {MAX_RETRIES} attempts failed. Please check your configuration and try again.")
-                raise
+    main()
